@@ -3,14 +3,16 @@
 # python -m uvicorn main:app --reload
 
 from fastapi import FastAPI, Form
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-import yt_dlp
+from yt_dlp import YoutubeDL
+import uuid
 import os
-import random
-import time
+import shutil
 
 app = FastAPI()
 
+# Allow all frontend domains (Vercel etc.)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -19,44 +21,36 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-def download_video(link: str) -> str:
-    save_path = r"C:\Users\sulth\Videos\videos of utube"
-    os.makedirs(save_path, exist_ok=True)
-
-    # Generate a unique filename using timestamp + random number
-    random_number = random.randint(1000, 9999)
-    timestamp = int(time.time())
-    unique_filename = f"{timestamp}_{random_number}"
-
-    ydl_opts = {
-        'outtmpl': os.path.join(save_path, f'{unique_filename}.%(ext)s'),
-        'format': 'bv*+ba* / bestvideo+bestaudio / best',
-        'merge_output_format': 'mp4',
-        'noplaylist': True,
-        'quiet': False,
-        'ignoreerrors': True,  # Continue even if some formats fail
-        'postprocessors': [
-            {
-                'key': 'FFmpegVideoConvertor',
-                'preferedformat': 'mp4'
-            }
-        ],
-    }
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([link])
-
-    return f"{unique_filename}.mp4"
-
 
 @app.post("/download")
-async def download(link: str = Form(...)):
-    """
-    Download a YouTube video from the given link and save it
-    with a unique random-number filename.
-    """
+async def download_video(link: str = Form(...)):
+
+    # Generate unique filename
+    unique_id = str(uuid.uuid4())
+    temp_folder = f"temp_{unique_id}"
+    os.makedirs(temp_folder, exist_ok=True)
+
+    output_path = os.path.join(temp_folder, "%(title)s.%(ext)s")
+
+    # yt-dlp options
+    ydl_opts = {
+        "outtmpl": output_path,
+        "format": "best",
+        "quiet": True,
+    }
+
     try:
-        filename = download_video(link)
-        return {"status": "success", "saved_as": filename}
+        with YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(link, download=True)
+            filename = ydl.prepare_filename(info)
+
+        # Return video to user
+        return FileResponse(
+            filename,
+            media_type="video/mp4",
+            filename=os.path.basename(filename),
+            background=lambda _: shutil.rmtree(temp_folder, ignore_errors=True)
+        )
+
     except Exception as e:
-        return {"status": "error", "message": f"Download failed: {str(e)}"}
+        return JSONResponse({"error": str(e)}, status_code=400)
